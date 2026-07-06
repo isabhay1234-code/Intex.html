@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>TableTicket — QR Ordering Demo</title>
+<meta name="description" content="Scan, order, done. A demo QR menu & kitchen ordering system." />
+
+<!-- Fonts -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+
+<!-- Tailwind (CDN, no build step) -->
+<script src="https://cdn.tailwindcss.com"></script>
+
+<!-- React (CDN, no build step) -->
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+<style>
+  :root{
+    --paper:#F7F4EE;
+    --ink:#1B1A17;
+    --stamp:#C1442D;
+    --kraft:#8A6E4B;
+    --ready:#3F6B4E;
+    --line: rgba(27,26,23,0.12);
+  }
+  html,body{ background:var(--paper); color:var(--ink); font-family:'Inter',sans-serif; }
+  .font-display{ font-family:'Space Grotesk',sans-serif; }
+  .font-mono{ font-family:'JetBrains Mono',monospace; }
+
+  /* Perforated ticket edge — the signature element */
+  .ticket{
+    position:relative;
+    background:#FFFDF9;
+    border:1px solid var(--line);
+  }
+  .ticket::before{
+    content:"";
+    position:absolute;
+    left:0; right:0; bottom:-9px; height:18px;
+    background-image: radial-gradient(circle at 9px 0, transparent 8px, #FFFDF9 8.5px);
+    background-size: 18px 18px;
+    background-repeat: repeat-x;
+    background-position: 0 -9px;
+  }
+  .ticket-shadow{ box-shadow: 0 1px 0 var(--line), 0 8px 20px -12px rgba(0,0,0,0.35); }
+
+  .stamp-rotate{ transform: rotate(-6deg); }
+
+  .scrollbar-thin::-webkit-scrollbar{ height:6px; width:6px; }
+  .scrollbar-thin::-webkit-scrollbar-thumb{ background:var(--line); border-radius:3px; }
+
+  .tap-target{ min-height:44px; }
+
+  @keyframes pulseNew {
+    0%,100%{ box-shadow:0 0 0 0 rgba(193,68,45,0.35); }
+    50%{ box-shadow:0 0 0 6px rgba(193,68,45,0); }
+  }
+  .pulse-new{ animation: pulseNew 1.8s ease-out 2; }
+
+  input:focus, button:focus, select:focus, textarea:focus{
+    outline: 2px solid var(--stamp);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce){
+    .pulse-new{ animation:none; }
+    *{ transition:none !important; }
+  }
+</style>
+</head>
+<body>
+<div id="root">
+  <div id="boot-status" style="min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:sans-serif;color:#1B1A17;padding:24px;text-align:center;">
+    Loading menu…
+  </div>
+</div>
+
+<script>
+  // Fallback safety net: if the app hasn't mounted within a few seconds,
+  // something (usually a CDN script — React/Tailwind/Babel) failed to load.
+  // Show an actionable message instead of a silent blank screen.
+  window.__appMounted = false;
+  setTimeout(function(){
+    if(window.__appMounted) return;
+    var el = document.getElementById("boot-status");
+    if(!el) return;
+    el.innerHTML =
+      '<div style="max-width:420px">' +
+        '<div style="font-weight:700;font-size:18px;margin-bottom:10px;">This page needs an internet connection to load</div>' +
+        '<div style="font-size:14px;line-height:1.6;color:#555;text-align:left">' +
+          'This demo loads React, Tailwind, and Babel from a CDN the moment the page opens. If they can\'t load, the page stays blank. Things to check:' +
+          '<ul style="margin-top:8px;padding-left:20px;">' +
+            '<li>You\'re connected to the internet (this file itself needs no server, but its scripts are fetched live)</li>' +
+            '<li>No ad-blocker or firewall is blocking <code>unpkg.com</code> or <code>cdn.tailwindcss.com</code></li>' +
+            '<li>Try a different browser, or open this file\'s folder with a local server instead of double-clicking it</li>' +
+          '</ul>' +
+        '</div>' +
+      '</div>';
+  }, 4000);
+</script>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useMemo, useCallback, useRef } = React;
+
+/* ---------------------------------------------------------
+   STORAGE LAYER
+   Everything lives in localStorage under one namespace so this
+   demo works fully offline on Netlify with zero backend.
+   Swap this layer for Supabase later without touching the UI.
+--------------------------------------------------------- */
+const NS = "tableticket_demo_v1";
+
+const DEFAULT_DATA = {
+  business: {
+    name: "Kopi Pitu",
+    tagline: "Coffee & light bites",
+    currency: "₹",
+    accent: "#C1442D",
+    kitchenPassword: "kitchen123",
+    adminPassword: "admin123",
+  },
+  categories: ["Coffee", "Breakfast", "Snacks", "Cold Drinks"],
+  items: [
+    { id: "i1", name: "Filter Coffee", category: "Coffee", price: 60, desc: "Strong, frothy, served in a steel tumbler.", photo: "https://images.unsplash.com/photo-1497935586351-b67a49e012bf?w=400", available: true },
+    { id: "i2", name: "Cappuccino", category: "Coffee", price: 120, desc: "Espresso with steamed milk foam.", photo: "https://images.unsplash.com/photo-1572442388796-11668a67e53d?w=400", available: true },
+    { id: "i3", name: "Masala Omelette", category: "Breakfast", price: 90, desc: "Two eggs, onion, chilli, coriander.", photo: "https://images.unsplash.com/photo-1525351484163-7529414344d8?w=400", available: true },
+    { id: "i4", name: "Bun Maska", category: "Breakfast", price: 70, desc: "Soft bun, generous butter, jam on request.", photo: "https://images.unsplash.com/photo-1509440159596-0249088772ff?w=400", available: true },
+    { id: "i5", name: "Veg Sandwich", category: "Snacks", price: 110, desc: "Grilled, layered, served with mint chutney.", photo: "https://images.unsplash.com/photo-1553909489-cd47e0907980?w=400", available: true },
+    { id: "i6", name: "French Fries", category: "Snacks", price: 130, desc: "Crisp, salted, peri-peri on request.", photo: "https://images.unsplash.com/photo-1573080496219-bb080dd4f877?w=400", available: true },
+    { id: "i7", name: "Cold Coffee", category: "Cold Drinks", price: 140, desc: "Blended, topped with cream.", photo: "https://images.unsplash.com/photo-1461023058943-07fcbe16d735?w=400", available: true },
+    { id: "i8", name: "Fresh Lime Soda", category: "Cold Drinks", price: 80, desc: "Sweet, salted, or mixed.", photo: "https://images.unsplash.com/photo-1621263764928-df1444c5e859?w=400", available: true },
+  ],
+  orders: [],
+};
+
+function loadData(){
+  try{
+    const raw = localStorage.getItem(NS);
+    if(!raw) { localStorage.setItem(NS, JSON.stringify(DEFAULT_DATA)); return DEFAULT_DATA; }
+    return JSON.parse(raw);
+  }catch(e){
+    console.error("Storage read failed, resetting demo data.", e);
+    localStorage.setItem(NS, JSON.stringify(DEFAULT_DATA));
+    return DEFAULT_DATA;
+  }
+}
+function saveData(data){
+  localStorage.setItem(NS, JSON.stringify(data));
+  // let other tabs (kitchen / admin / customer) know instantly
+  window.dispatchEvent(new CustomEvent("tableticket:update"));
+}
+
+/* Cross-tab + same-tab live sync */
+function useStore(){
+  const [data, setData] = useState(loadData);
+
+  useEffect(() => {
+    const refresh = () => setData(loadData());
+    window.addEventListener("storage", refresh);       // other tabs
+    window.addEventListener("tableticket:update", refresh); // same tab
+    return () => {
+      window.removeEventListener("storage", refresh);
+      window.removeEventListener("tableticket:update", refresh);
+    };
+  }, []);
+
+  const update = useCallback((mutator) => {
+    const current = loadData();
+    const next = mutator(current);
+    saveData(next);
+    setData(next);
+  }, []);
+
+  return [data, update];
+}
+
+function money(n, symbol){ return `${symbol}${Number(n).toFixed(0)}`; }
+function orderNumber(id){ return id.slice(-4).toUpperCase(); }
+function timeAgo(ts){
+  const s = Math.floor((Date.now()-ts)/1000);
+  if(s<60) return `${s}s ago`;
+  if(s<3600) return `${Math.floor(s/60)}m ago`;
+  return `${Math.floor(s/3600)}h ago`;
+}
+
+/* ---------------------------------------------------------
+   SHARED UI BITS
+--------------------------------------------------------- */
+function BrandMark({ business }){
+  return (
+    <div className="flex items-center gap-2">
+      <div className="w-8 h-8 rounded-full flex items-center justify-center font-display font-bold text-sm text-white"
+           style={{ background: business.accent }}>
+        {business.name.trim().charAt(0).toUpperCase()}
+      </div>
+      <div className="leading-tight">
+        <div className="font-display font-semibold text-[15px]">{business.name}</div>
+        <div className="text-[11px] text-black/50">{business.tagline}</div>
+      </div>
+    </div>
+  );
+}
+
+function PasswordGate({ title, expected, onSuccess, accent }){
+  const [val, setVal] = useState("");
+  const [error, setError] = useState(false);
+  const submit = (e) => {
+    e.preventDefault();
+    if(val === expected){ onSuccess(); }
+    else { setError(true); setVal(""); }
+  };
+  return (
+    <div className="min-h-screen flex items-center justify-center px-6" style={{ background: "var(--paper)" }}>
+      <form onSubmit={submit} className="ticket ticket-shadow w-full max-w-sm p-7 pb-9">
+        <div className="font-mono text-[11px] tracking-widest text-black/40 mb-1">STAFF ACCESS</div>
+        <h1 className="font-display text-2xl font-semibold mb-5">{title}</h1>
+        <label className="block text-xs font-medium text-black/60 mb-1.5">Password</label>
+        <input
+          type="password"
+          autoFocus
+          value={val}
+          onChange={(e)=>{ setVal(e.target.value); setError(false); }}
+          className={`w-full border rounded-lg px-3.5 py-2.5 text-sm tap-target ${error ? "border-[var(--stamp)]" : "border-black/15"}`}
+          placeholder="Enter password"
+        />
+        {error && <p className="text-[13px] mt-2" style={{ color: "var(--stamp)" }}>That password's not right. Try again.</p>}
+        <button type="submit"
+          className="w-full mt-5 rounded-lg py-2.5 font-medium text-sm text-white tap-target"
+          style={{ background: accent }}>
+          Unlock
+        </button>
+        <p className="text-[11px] text-black/40 mt-4 font-mono">Demo defaults — kitchen123 / admin123. Change these in Admin → Settings.</p>
+      </form>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------
+   CUSTOMER VIEW
+--------------------------------------------------------- */
+function CustomerView({ data, update }){
+  const params = new URLSearchParams(window.location.search);
+  const tableFromQr = params.get("table") || "";
+  const [table, setTable] = useState(tableFromQr);
+  const [activeCat, setActiveCat] = useState(data.categories[0] || "");
+  const [cart, setCart] = useState({}); // id -> qty
+  const [cartOpen, setCartOpen] = useState(false);
+  const [placed, setPlaced] = useState(null);
+  const { business, categories, items } = data;
+
+  useEffect(() => {
+    if(!activeCat && categories.length) setActiveCat(categories[0]);
+  }, [categories]);
+
+  const cartItems = useMemo(() => {
+    return Object.entries(cart).filter(([,q]) => q>0).map(([id,q]) => {
+      const item = items.find(i => i.id === id);
+      return item ? { ...item, qty: q } : null;
+    }).filter(Boolean);
+  }, [cart, items]);
+
+  const total = cartItems.reduce((sum, i) => sum + i.price * i.qty, 0);
+  const cartCount = cartItems.reduce((s,i)=>s+i.qty, 0);
+
+  const addToCart = (id) => setCart(c => ({ ...c, [id]: (c[id]||0)+1 }));
+  const removeOne = (id) => setCart(c => ({ ...c, [id]: Math.max(0,(c[id]||0)-1) }));
+
+  const placeOrder = () => {
+    if(!table.trim() || cartItems.length===0) return;
+    const order = {
+      id: `ord_${Date.now()}_${Math.random().toString(36).slice(2,6)}`,
+      table: table.trim(),
+      items: cartItems.map(i => ({ id:i.id, name:i.name, price:i.price, qty:i.qty })),
+      total,
+      status: "pending", // pending -> preparing -> ready -> served
+      createdAt: Date.now(),
+    };
+    update(d => ({ ...d, orders: [order, ...d.orders] }));
+    setPlaced(order);
+    setCart({});
+    setCartOpen(false);
+  };
+
+  if(placed){
+    const live = data.orders.find(o => o.id === placed.id) || placed;
+    return (
+      <div className="min-h-screen flex items-center justify-center px-6" style={{ background:"var(--paper)" }}>
+        <div className="ticket ticket-shadow w-full max-w-sm p-7 pb-10 text-center">
+          <div className="font-mono text-[11px] tracking-widest text-black/40">ORDER CONFIRMED</div>
+          <div className="font-display text-4xl font-bold my-3" style={{ color: business.accent }}>#{orderNumber(live.id)}</div>
+          <p className="text-sm text-black/60 mb-5">Table {live.table} · Sent to the kitchen</p>
+          <div className="border-t border-black/10 pt-4 text-left space-y-1.5 font-mono text-[13px]">
+            {live.items.map((i,idx) => (
+              <div key={idx} className="flex justify-between">
+                <span>{i.qty}× {i.name}</span>
+                <span>{money(i.price*i.qty, business.currency)}</span>
+              </div>
+            ))}
+            <div className="flex justify-between font-semibold pt-2 border-t border-black/10 mt-2">
+              <span>Total</span><span>{money(live.total, business.currency)}</span>
+            </div>
+          </div>
+          <div className="mt-6 inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium"
+               style={{
+                 background: live.status==="ready" ? "rgba(63,107,78,0.12)" : "rgba(27,26,23,0.06)",
+                 color: live.status==="ready" ? "var(--ready)" : "rgba(27,26,23,0.6)"
+               }}>
+            <span className="w-1.5 h-1.5 rounded-full" style={{ background: live.status==="ready" ? "var(--ready)" : "#999" }}></span>
+            {live.status==="pending" && "Waiting for kitchen to accept"}
+            {live.status==="preparing" && "Being prepared"}
+            {live.status==="ready" && "Ready — on its way to your table"}
+            {live.status==="served" && "Served — enjoy!"}
+          </div>
+          <button onClick={()=>setPlaced(null)}
+            className="block mx-auto mt-6 text-sm underline text-black/50">
+            Order something else
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen pb-28" style={{ background:"var(--paper)" }}>
+      <header className="sticky top-0 z-20 backdrop-blur bg-[var(--paper)]/90 border-b border-black/10 px-5 py-3.5">
+        <div className="flex items-center justify-between max-w-2xl mx-auto">
+          <BrandMark business={business} />
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] font-mono text-black/40">TABLE</span>
+            <input value={table} onChange={e=>setTable(e.target.value)}
+              placeholder="—"
+              className="w-14 text-center font-mono font-semibold text-sm border border-black/15 rounded-md py-1" />
+          </div>
+        </div>
+      </header>
+
+      <nav className="max-w-2xl mx-auto px-5 pt-4 flex gap-2 overflow-x-auto scrollbar-thin">
+        {categories.map(cat => (
+          <button key={cat} onClick={()=>setActiveCat(cat)}
+            className={`shrink-0 px-4 py-1.5 rounded-full text-sm font-medium border tap-target ${activeCat===cat ? "text-white border-transparent" : "border-black/15 text-black/60"}`}
+            style={activeCat===cat ? { background: business.accent } : {}}>
+            {cat}
+          </button>
+        ))}
+      </nav>
+
+      <main className="max-w-2xl mx-auto px-5 mt-5 space-y-3">
+        {items.filter(i => i.category===activeCat).map(item => (
+          <div key={item.id} className={`flex gap-3 p-3 rounded-xl border border-black/10 bg-white ${!item.available ? "opacity-50" : ""}`}>
+            <img src={item.photo} alt={item.name} className="w-20 h-20 rounded-lg object-cover shrink-0" loading="lazy" />
+            <div className="flex-1 min-w-0">
+              <div className="flex items-start justify-between gap-2">
+                <h3 className="font-display font-semibold text-[15px] leading-snug">{item.name}</h3>
+                <span className="font-mono font-semibold text-sm shrink-0">{money(item.price, business.currency)}</span>
+              </div>
+              <p className="text-[13px] text-black/55 mt-0.5 line-clamp-2">{item.desc}</p>
+              <div className="flex items-center justify-between mt-2">
+                {!item.available ? (
+                  <span className="text-xs font-medium text-black/40">Sold out today</span>
+                ) : cart[item.id] ? (
+                  <div className="flex items-center gap-3 font-mono">
+                    <button onClick={()=>removeOne(item.id)} className="w-7 h-7 rounded-full border border-black/15 flex items-center justify-center">−</button>
+                    <span className="font-semibold text-sm w-4 text-center">{cart[item.id]}</span>
+                    <button onClick={()=>addToCart(item.id)} className="w-7 h-7 rounded-full border border-black/15 flex items-center justify-center">+</button>
+                  </div>
+                ) : (
+                  <button onClick={()=>addToCart(item.id)}
+                    className="text-xs font-semibold px-3 py-1.5 rounded-full border tap-target"
+                    style={{ borderColor: business.accent, color: business.accent }}>
+                    ADD
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        ))}
+        {items.filter(i=>i.category===activeCat).length===0 && (
+          <p className="text-center text-sm text-black/40 py-10">Nothing in this category yet.</p>
+        )}
+      </main>
+
+      {cartCount>0 && !cartOpen && (
+        <button onClick={()=>setCartOpen(true)}
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 w-[calc(100%-2.5rem)] max-w-sm rounded-xl py-3.5 px-5 flex items-center justify-between text-white font-medium shadow-lg tap-target"
+          style={{ background: business.accent }}>
+          <span className="flex items-center gap-2 text-sm">
+            <span className="w-6 h-6 rounded-full bg-white/25 flex items-center justify-center text-xs font-bold">{cartCount}</span>
+            View cart
+          </span>
+          <span className="font-mono font-semibold">{money(total, business.currency)}</span>
+        </button>
+      )}
+
+      {cartOpen && (
+        <div className="fixed inset-0 z-30 bg-black/40 flex items-end" onClick={()=>setCartOpen(false)}>
+          <div onClick={e=>e.stopPropagation()} className="w-full bg-[var(--paper)] rounded-t-2xl p-5 pb-8 max-h-[80vh] overflow-y-auto">
+            <div className="w-10 h-1 bg-black/15 rounded-full mx-auto mb-4"></div>
+            <h2 className="font-display font-semibold text-lg mb-3">Your order</h2>
+            <div className="space-y-3 mb-4">
+              {cartItems.map(i => (
+                <div key={i.id} className="flex items-center justify-between">
+                  <div className="text-sm">{i.name}</div>
+                  <div className="flex items-center gap-3 font-mono text-sm">
+                    <button onClick={()=>removeOne(i.id)} className="w-6 h-6 rounded-full border border-black/15">−</button>
+                    <span>{i.qty}</span>
+                    <button onClick={()=>addToCart(i.id)} className="w-6 h-6 rounded-full border border-black/15">+</button>
+                    <span className="w-14 text-right font-semibold">{money(i.price*i.qty, business.currency)}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-between font-semibold border-t border-black/10 pt-3 mb-4">
+              <span>Total</span><span className="font-mono">{money(total, business.currency)}</span>
+            </div>
+            {!table.trim() && <p className="text-xs mb-2" style={{ color:"var(--stamp)" }}>Enter your table number up top before ordering.</p>}
+            <button onClick={placeOrder} disabled={!table.trim() || cartItems.length===0}
+              className="w-full rounded-lg py-3 font-medium text-white disabled:opacity-40 tap-target"
+              style={{ background: business.accent }}>
+              Place order · {money(total, business.currency)}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------
+   KITCHEN VIEW
+--------------------------------------------------------- */
+function KitchenBoard({ data, update }){
+  const { business, orders } = data;
+  const active = orders.filter(o => o.status!=="served").sort((a,b)=>a.createdAt-b.createdAt);
+  const [justArrived, setJustArrived] = useState(new Set());
+  const prevIds = useRef(new Set(orders.map(o=>o.id)));
+
+  useEffect(() => {
+    const currentIds = new Set(orders.map(o=>o.id));
+    const fresh = [...currentIds].filter(id => !prevIds.current.has(id));
+    if(fresh.length){ setJustArrived(new Set(fresh)); setTimeout(()=>setJustArrived(new Set()), 3600); }
+    prevIds.current = currentIds;
+  }, [orders]);
+
+  const advance = (order) => {
+    const next = { pending:"preparing", preparing:"ready", ready:"served" }[order.status];
+    if(!next) return;
+    update(d => ({ ...d, orders: d.orders.map(o => o.id===order.id ? { ...o, status: next } : o) }));
+  };
+
+  const statusMeta = {
+    pending:   { label:"New",       cta:"Accept order",   color:"var(--stamp)" },
+    preparing: { label:"Preparing", cta:"Mark ready",      color:"var(--kraft)" },
+    ready:     { label:"Ready",     cta:"Mark served",     color:"var(--ready)" },
+  };
+
+  return (
+    <div className="min-h-screen" style={{ background:"#141312" }}>
+      <header className="border-b border-white/10 px-5 py-3.5 flex items-center justify-between text-white sticky top-0 bg-[#141312]/95 z-10">
+        <div>
+          <div className="font-mono text-[11px] tracking-widest text-white/40">KITCHEN DISPLAY</div>
+          <div className="font-display font-semibold">{business.name}</div>
+        </div>
+        <div className="font-mono text-xs text-white/50">{active.length} active</div>
+      </header>
+      <main className="p-5 grid gap-4" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(270px, 1fr))" }}>
+        {active.length===0 && (
+          <p className="text-white/40 text-sm col-span-full text-center py-16 font-mono">No active orders. The board's clear.</p>
+        )}
+        {active.map(order => {
+          const meta = statusMeta[order.status];
+          return (
+            <div key={order.id}
+              className={`ticket rounded-t-md p-4 pb-6 ${justArrived.has(order.id) ? "pulse-new" : ""}`}
+              style={{ borderTop: `3px solid ${meta.color}` }}>
+              <div className="flex items-center justify-between mb-2">
+                <div className="font-display font-bold text-2xl">#{orderNumber(order.id)}</div>
+                <span className="font-mono text-[11px] px-2 py-0.5 rounded-full text-white" style={{ background: meta.color }}>{meta.label}</span>
+              </div>
+              <div className="flex items-center justify-between text-xs text-black/45 font-mono mb-3">
+                <span>Table {order.table}</span>
+                <span>{timeAgo(order.createdAt)}</span>
+              </div>
+              <div className="space-y-1 font-mono text-[13px] mb-4">
+                {order.items.map((i,idx) => (
+                  <div key={idx} className="flex justify-between">
+                    <span>{i.qty}× {i.name}</span>
+                  </div>
+                ))}
+              </div>
+              <button onClick={()=>advance(order)}
+                className="w-full rounded-lg py-2.5 font-medium text-sm text-white tap-target"
+                style={{ background: meta.color }}>
+                {meta.cta}
+              </button>
+            </div>
+          );
+        })}
+      </main>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------
+   ADMIN VIEW
+--------------------------------------------------------- */
+function AdminPanel({ data, update }){
+  const [tab, setTab] = useState("menu");
+  const { business, categories, items, orders } = data;
+
+  const tabs = [
+    { id:"menu", label:"Menu" },
+    { id:"settings", label:"Business & Passwords" },
+    { id:"orders", label:"Order history" },
+  ];
+
+  return (
+    <div className="min-h-screen" style={{ background:"var(--paper)" }}>
+      <header className="border-b border-black/10 px-5 py-3.5 flex items-center justify-between sticky top-0 bg-[var(--paper)]/95 z-10">
+        <div>
+          <div className="font-mono text-[11px] tracking-widest text-black/40">ADMIN</div>
+          <div className="font-display font-semibold">{business.name}</div>
+        </div>
+        <a href="?" className="text-xs underline text-black/50">View customer menu ↗</a>
+      </header>
+
+      <nav className="max-w-4xl mx-auto px-5 pt-4 flex gap-2">
+        {tabs.map(t => (
+          <button key={t.id} onClick={()=>setTab(t.id)}
+            className={`px-3.5 py-1.5 rounded-full text-sm font-medium tap-target ${tab===t.id ? "text-white" : "text-black/55 border border-black/15"}`}
+            style={tab===t.id ? { background: business.accent } : {}}>
+            {t.label}
+          </button>
+        ))}
+      </nav>
+
+      <main className="max-w-4xl mx-auto px-5 py-6">
+        {tab==="menu" && <MenuManager data={data} update={update} />}
+        {tab==="settings" && <BusinessSettings data={data} update={update} />}
+        {tab==="orders" && <OrderHistory orders={orders} business={business} />}
+      </main>
+    </div>
+  );
+}
+
+function emptyItem(cat){
+  return { id:`i_${Date.now()}`, name:"", category:cat || "", price:0, desc:"", photo:"", available:true };
+}
+
+function MenuManager({ data, update }){
+  const { categories, items } = data;
+  const [editing, setEditing] = useState(null);
+  const [newCat, setNewCat] = useState("");
+
+  const saveItem = (item) => {
+    update(d => {
+      const exists = d.items.some(i => i.id===item.id);
+      return { ...d, items: exists ? d.items.map(i => i.id===item.id ? item : i) : [...d.items, item] };
+    });
+    setEditing(null);
+  };
+  const deleteItem = (id) => update(d => ({ ...d, items: d.items.filter(i => i.id!==id) }));
+  const toggleAvail = (id) => update(d => ({ ...d, items: d.items.map(i => i.id===id ? { ...i, available: !i.available } : i) }));
+  const addCategory = () => {
+    if(!newCat.trim() || categories.includes(newCat.trim())) return;
+    update(d => ({ ...d, categories: [...d.categories, newCat.trim()] }));
+    setNewCat("");
+  };
+  const removeCategory = (cat) => {
+    update(d => ({ ...d, categories: d.categories.filter(c=>c!==cat), items: d.items.filter(i=>i.category!==cat) }));
+  };
+
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-4">
+        <h2 className="font-display font-semibold text-lg">Menu items</h2>
+        <button onClick={()=>setEditing(emptyItem(categories[0]))}
+          className="px-3.5 py-1.5 rounded-lg text-sm font-medium text-white tap-target" style={{ background: data.business.accent }}>
+          + Add item
+        </button>
+      </div>
+
+      <div className="flex items-center gap-2 mb-5 flex-wrap">
+        {categories.map(cat => (
+          <span key={cat} className="inline-flex items-center gap-1.5 border border-black/15 rounded-full pl-3 pr-1.5 py-1 text-xs">
+            {cat}
+            <button onClick={()=>removeCategory(cat)} className="w-5 h-5 rounded-full hover:bg-black/10 flex items-center justify-center text-black/40">×</button>
+          </span>
+        ))}
+        <input value={newCat} onChange={e=>setNewCat(e.target.value)} placeholder="New category"
+          className="border border-black/15 rounded-full px-3 py-1 text-xs w-32" onKeyDown={e=>e.key==="Enter" && addCategory()} />
+        <button onClick={addCategory} className="text-xs underline text-black/50">Add</button>
+      </div>
+
+      <div className="grid gap-2.5">
+        {items.map(item => (
+          <div key={item.id} className="flex items-center gap-3 p-2.5 rounded-lg border border-black/10 bg-white">
+            <img src={item.photo || "https://placehold.co/60x60?text=%20"} className="w-12 h-12 rounded-md object-cover shrink-0" />
+            <div className="flex-1 min-w-0">
+              <div className="font-medium text-sm">{item.name || <span className="text-black/40">Untitled item</span>}</div>
+              <div className="text-xs text-black/45">{item.category} · {money(item.price, data.business.currency)}</div>
+            </div>
+            <button onClick={()=>toggleAvail(item.id)}
+              className={`text-xs px-2.5 py-1 rounded-full border tap-target ${item.available ? "border-black/15 text-black/60" : "border-[var(--stamp)] text-[var(--stamp)]"}`}>
+              {item.available ? "Available" : "Sold out"}
+            </button>
+            <button onClick={()=>setEditing(item)} className="text-xs underline text-black/50 shrink-0">Edit</button>
+            <button onClick={()=>deleteItem(item.id)} className="text-xs underline shrink-0" style={{ color:"var(--stamp)" }}>Delete</button>
+          </div>
+        ))}
+      </div>
+
+      {editing && (
+        <ItemEditor item={editing} categories={categories} onSave={saveItem} onCancel={()=>setEditing(null)} accent={data.business.accent} />
+      )}
+    </div>
+  );
+}
+
+function ItemEditor({ item, categories, onSave, onCancel, accent }){
+  const [form, setForm] = useState(item);
+  const set = (k,v) => setForm(f => ({ ...f, [k]: v }));
+  return (
+    <div className="fixed inset-0 bg-black/40 z-30 flex items-center justify-center px-5" onClick={onCancel}>
+      <div onClick={e=>e.stopPropagation()} className="bg-white rounded-xl p-5 w-full max-w-sm max-h-[85vh] overflow-y-auto">
+        <h3 className="font-display font-semibold text-lg mb-4">Edit item</h3>
+        <div className="space-y-3">
+          <div>
+            <label className="text-xs font-medium text-black/60">Name</label>
+            <input value={form.name} onChange={e=>set("name", e.target.value)} className="w-full border border-black/15 rounded-lg px-3 py-2 text-sm mt-1" />
+          </div>
+          <div>
+            <label className="text-xs font-medium text-black/60">Category</label>
+            <select value={form.category} onChange={e=>set("category", e.target.value)} className="w-full border border-black/15 rounded-lg px-3 py-2 text-sm mt-1">
+              {categories.map(c => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="text-xs font-medium text-black/60">Price</label>
+            <input type="number" value={form.price} onChange={e=>set("price", Number(e.target.value))} className="w-full border border-black/15 rounded-lg px-3 py-2 text-sm mt-1" />
+          </div>
+          <div>
+            <label className="text-xs font-medium text-black/60">Photo URL</label>
+            <input value={form.photo} onChange={e=>set("photo", e.target.value)} placeholder="https://..." className="w-full border border-black/15 rounded-lg px-3 py-2 text-sm mt-1" />
+          </div>
+          <div>
+            <label className="text-xs font-medium text-black/60">Description</label>
+            <textarea value={form.desc} onChange={e=>set("desc", e.target.value)} rows={2} className="w-full border border-black/15 rounded-lg px-3 py-2 text-sm mt-1" />
+          </div>
+        </div>
+        <div className="flex gap-2 mt-5">
+          <button onClick={onCancel} className="flex-1 rounded-lg py-2.5 text-sm font-medium border border-black/15">Cancel</button>
+          <button onClick={()=>onSave(form)} disabled={!form.name.trim()}
+            className="flex-1 rounded-lg py-2.5 text-sm font-medium text-white disabled:opacity-40"
+            style={{ background: accent }}>Save</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function BusinessSettings({ data, update }){
+  const [form, setForm] = useState(data.business);
+  const [saved, setSaved] = useState(false);
+  const set = (k,v) => { setForm(f => ({ ...f, [k]: v })); setSaved(false); };
+  const save = () => {
+    update(d => ({ ...d, business: form }));
+    setSaved(true);
+    setTimeout(()=>setSaved(false), 2000);
+  };
+  return (
+    <div className="max-w-md">
+      <h2 className="font-display font-semibold text-lg mb-4">Business & branding</h2>
+      <div className="space-y-3.5">
+        <Field label="Business name" value={form.name} onChange={v=>set("name",v)} />
+        <Field label="Tagline" value={form.tagline} onChange={v=>set("tagline",v)} />
+        <Field label="Currency symbol" value={form.currency} onChange={v=>set("currency",v)} />
+        <div>
+          <label className="text-xs font-medium text-black/60">Accent color</label>
+          <div className="flex items-center gap-2 mt-1">
+            <input type="color" value={form.accent} onChange={e=>set("accent", e.target.value)} className="w-10 h-10 rounded-lg border border-black/15" />
+            <input value={form.accent} onChange={e=>set("accent", e.target.value)} className="flex-1 border border-black/15 rounded-lg px-3 py-2 text-sm font-mono" />
+          </div>
+        </div>
+        <hr className="border-black/10 my-4" />
+        <Field label="Kitchen password" value={form.kitchenPassword} onChange={v=>set("kitchenPassword",v)} />
+        <Field label="Admin password" value={form.adminPassword} onChange={v=>set("adminPassword",v)} />
+        <button onClick={save} className="w-full rounded-lg py-2.5 text-sm font-medium text-white mt-2 tap-target" style={{ background: form.accent }}>
+          {saved ? "Saved ✓" : "Save changes"}
+        </button>
+      </div>
+    </div>
+  );
+}
+function Field({ label, value, onChange }){
+  return (
+    <div>
+      <label className="text-xs font-medium text-black/60">{label}</label>
+      <input value={value} onChange={e=>onChange(e.target.value)} className="w-full border border-black/15 rounded-lg px-3 py-2 text-sm mt-1" />
+    </div>
+  );
+}
+
+function OrderHistory({ orders, business }){
+  const sorted = [...orders].sort((a,b)=>b.createdAt-a.createdAt);
+  return (
+    <div>
+      <h2 className="font-display font-semibold text-lg mb-4">Order history ({sorted.length})</h2>
+      {sorted.length===0 && <p className="text-sm text-black/40">No orders placed yet in this demo.</p>}
+      <div className="space-y-2">
+        {sorted.map(o => (
+          <div key={o.id} className="flex items-center justify-between p-3 rounded-lg border border-black/10 bg-white text-sm">
+            <div>
+              <span className="font-mono font-semibold">#{orderNumber(o.id)}</span>
+              <span className="text-black/45 ml-2">Table {o.table} · {o.items.length} items</span>
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="font-mono">{money(o.total, business.currency)}</span>
+              <span className="text-xs capitalize px-2 py-0.5 rounded-full bg-black/5 text-black/60">{o.status}</span>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------
+   ROOT — routes by ?view= query param
+   Customer:  yoursite.netlify.app/?table=5
+   Kitchen:   yoursite.netlify.app/?view=kitchen
+   Admin:     yoursite.netlify.app/?view=admin
+--------------------------------------------------------- */
+function App(){
+  const [data, update] = useStore();
+  const params = new URLSearchParams(window.location.search);
+  const view = params.get("view");
+  const [unlocked, setUnlocked] = useState({ kitchen:false, admin:false });
+
+  if(view === "kitchen"){
+    if(!unlocked.kitchen){
+      return <PasswordGate title="Kitchen display" expected={data.business.kitchenPassword}
+        accent={data.business.accent} onSuccess={()=>setUnlocked(u=>({...u, kitchen:true}))} />;
+    }
+    return <KitchenBoard data={data} update={update} />;
+  }
+
+  if(view === "admin"){
+    if(!unlocked.admin){
+      return <PasswordGate title="Admin panel" expected={data.business.adminPassword}
+        accent={data.business.accent} onSuccess={()=>setUnlocked(u=>({...u, admin:true}))} />;
+    }
+    return <AdminPanel data={data} update={update} />;
+  }
+
+  return <CustomerView data={data} update={update} />;
+}
+
+window.__appMounted = true;
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
